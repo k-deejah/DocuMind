@@ -1,5 +1,4 @@
 import { Link, useNavigate } from 'react-router-dom';
-import { useState } from "react";
 
 export default function Landing() {
   const navigate = useNavigate();
