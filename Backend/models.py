@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Integer, String, DateTime, ForeignKey, Text
+from sqlalchemy import Boolean, Column, Integer, String, DateTime, ForeignKey, Text, LargeBinary
 from sqlalchemy.orm import relationship
 from datetime import datetime, UTC
 from database import Base
@@ -30,6 +30,7 @@ class Document(Base):
     upload_date = Column(DateTime, default=lambda: datetime.now(UTC))
     status = Column(String, default="processing")  # processing, ready, error
     extracted_text = Column(Text, nullable=True)  # Cached extracted text
+    embedding = Column(LargeBinary, nullable=True)  # Stored text embedding for semantic search
 
     # Relationships
     owner = relationship("User", back_populates="documents")
@@ -63,3 +64,17 @@ class Message(Base):
 
     # Relationships
     conversation = relationship("Conversation", back_populates="messages")
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(Integer, ForeignKey("documents.id"), nullable=False)
+    chunk_id = Column(Integer, nullable=False)  # Chunk number within document
+    page_number = Column(Integer, nullable=False)  # Source page number
+    text = Column(Text, nullable=False)  # Chunk text content
+    embedding = Column(LargeBinary, nullable=True)  # Chunk embedding vector
+    start_char = Column(Integer, nullable=True)  # Start position in page
+    end_char = Column(Integer, nullable=True)  # End position in page
+    created_at = Column(DateTime, default=lambda: datetime.now(UTC))

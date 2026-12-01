@@ -3,7 +3,7 @@ Initialize the database with tables
 Run this script to create all database tables
 """
 from database import engine, Base
-from models import User, Document, Conversation, Message
+from models import User, Document, Conversation, Message, DocumentChunk
 
 def init_database():
     """Create all tables in the database"""
@@ -15,6 +15,7 @@ def init_database():
     print("- documents")
     print("- conversations")
     print("- messages")
+    print("- document_chunks (new)")
 
 if __name__ == "__main__":
     init_database()

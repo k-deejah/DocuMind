@@ -448,3 +448,229 @@ async def send_message(
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main_v2:app", host="0.0.0.0", port=8000, reload=True)
+
+
+# Semantic Search Endpoints
+@app.post("/api/documents/search")
+async def search_documents(
+    query: str,
+    top_k: int = 5,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Search documents using semantic similarity.
+    Returns the most relevant document chunks based on the query.
+    """
+    if not query or len(query.strip()) < 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Query must be at least 3 characters"
+        )
+    
+    try:
+        # Import ML functions (lazy import to avoid startup delays)
+        from ml.embeddings import generate_embeddings
+        import numpy as np
+        
+        # Generate query embedding
+        query_embedding = generate_embeddings([query])[0]
+        
+        # Get all document chunks with embeddings for this user
+        chunks = db.query(models.DocumentChunk).join(
+            models.Document
+        ).filter(
+            models.Document.user_id == current_user.id,
+            models.DocumentChunk.embedding.isnot(None)
+        ).all()
+        
+        if not chunks:
+            return {
+                "results": [],
+                "count": 0,
+                "message": "No documents with embeddings found. Upload some documents first."
+            }
+        
+        # Convert stored embeddings back to numpy arrays and calculate similarities
+        similarities = []
+        for chunk in chunks:
+            chunk_embedding = np.frombuffer(chunk.embedding, dtype=np.float32)
+            similarity = float(np.dot(query_embedding, chunk_embedding))
+            similarities.append((chunk, similarity))
+        
+        # Sort by similarity (highest first) and get top_k
+        similarities.sort(key=lambda x: x[1], reverse=True)
+        top_results = similarities[:min(top_k, len(similarities))]
+        
+        # Format results
+        results = []
+        for chunk, similarity in top_results:
+            # Get document info
+            document = db.query(models.Document).filter(
+                models.Document.id == chunk.document_id
+            ).first()
+            
+            results.append({
+                "chunk_id": chunk.id,
+                "document_id": chunk.document_id,
+                "document_name": document.filename if document else "Unknown",
+                "page_number": chunk.page_number,
+                "text": chunk.text,
+                "similarity": similarity,
+                "upload_date": document.upload_date.isoformat() if document else None
+            })
+        
+        return {
+            "results": results,
+            "count": len(results),
+            "query": query
+        }
+        
+    except Exception as e:
+        print(f"Search error: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Search failed: {str(e)}"
+        )
+
+
+@app.post("/api/documents/{document_id}/process")
+async def process_document_embeddings(
+    document_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Process a document to extract text, create chunks, and generate embeddings.
+    This can be called after upload or to reprocess existing documents.
+    """
+    # Get document
+    document = db.query(models.Document).filter(
+        models.Document.id == document_id,
+        models.Document.user_id == current_user.id
+    ).first()
+    
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found"
+        )
+    
+    try:
+        # Import ML functions
+        from ml.pdf_processor import extract_text_from_pdf
+        from ml.text_chunker import create_smart_chunks
+        from ml.embeddings import generate_embeddings
+        import numpy as np
+        
+        # Read PDF file
+        with open(document.file_path, 'rb') as f:
+            pdf_content = f.read()
+        
+        # Extract text from PDF
+        import pymupdf
+        pdf_doc = pymupdf.open(stream=pdf_content, filetype="pdf")
+        pages = []
+        full_text = ""
+        
+        for page_num in range(len(pdf_doc)):
+            page = pdf_doc[page_num]
+            text = page.get_text()
+            pages.append({"page": page_num + 1, "text": text})
+            full_text += text + "\n"
+        
+        pdf_doc.close()
+        
+        # Update document with extracted text
+        document.extracted_text = full_text
+        document.pages = len(pages)
+        
+        # Create chunks
+        chunks = create_smart_chunks(pages, chunk_size=1000, overlap=150)
+        
+        # Delete existing chunks for this document
+        db.query(models.DocumentChunk).filter(
+            models.DocumentChunk.document_id == document_id
+        ).delete()
+        
+        # Generate embeddings for all chunks (batch processing)
+        chunk_texts = [chunk['text'] for chunk in chunks]
+        embeddings = generate_embeddings(chunk_texts)
+        
+        # Save chunks with embeddings to database
+        for i, chunk in enumerate(chunks):
+            embedding_bytes = embeddings[i].astype(np.float32).tobytes()
+            
+            db_chunk = models.DocumentChunk(
+                document_id=document_id,
+                chunk_id=chunk['chunk_id'],
+                page_number=chunk['page'],
+                text=chunk['text'],
+                embedding=embedding_bytes,
+                start_char=chunk.get('start_char'),
+                end_char=chunk.get('end_char')
+            )
+            db.add(db_chunk)
+        
+        # Update document status
+        document.status = "ready"
+        db.commit()
+        
+        return {
+            "message": "Document processed successfully",
+            "document_id": document_id,
+            "pages": len(pages),
+            "chunks": len(chunks),
+            "status": "ready"
+        }
+        
+    except Exception as e:
+        document.status = "error"
+        db.commit()
+        print(f"Processing error: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to process document: {str(e)}"
+        )
+
+
+@app.get("/api/documents/{document_id}/chunks")
+async def get_document_chunks(
+    document_id: int,
+    current_user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Get all chunks for a specific document.
+    """
+    # Verify document ownership
+    document = db.query(models.Document).filter(
+        models.Document.id == document_id,
+        models.Document.user_id == current_user.id
+    ).first()
+    
+    if not document:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found"
+        )
+    
+    # Get chunks
+    chunks = db.query(models.DocumentChunk).filter(
+        models.DocumentChunk.document_id == document_id
+    ).order_by(models.DocumentChunk.chunk_id).all()
+    
+    return {
+        "document_id": document_id,
+        "document_name": document.filename,
+        "chunks": [
+            {
+                "chunk_id": chunk.chunk_id,
+                "page_number": chunk.page_number,
+                "text": chunk.text,
+                "has_embedding": chunk.embedding is not None
+            }
+            for chunk in chunks
+        ],
+        "count": len(chunks)
+    }
