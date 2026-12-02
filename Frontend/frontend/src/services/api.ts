@@ -6,78 +6,36 @@ interface ApiResponse<T> {
 }
 
 // Type definitions
-interface User {
-  id: number;
-  email: string;
-  full_name: string;
-  created_at: string;
-  is_active: boolean;
-}
-
 interface Document {
-  id: number;
   filename: string;
-  file_size: number;
   pages: number;
-  upload_date: string;
-  status: string;
+  chunks: number;
+  message: string;
 }
 
-interface Message {
-  id: number;
-  role: string;
-  content: string;
-  timestamp: string;
-}
-
-interface Conversation {
-  id: number;
-  document_id: number | null;
-  title: string;
-  messages: Message[];
-  created_at: string;
-  updated_at: string;
+interface SearchResult {
+  score: number;
+  page: number;
+  text: string;
 }
 
 class ApiService {
   private baseUrl: string;
-  private token: string | null = null;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
-    this.token = localStorage.getItem('access_token');
-  }
-
-  setToken(token: string | null) {
-    this.token = token;
-    if (token) {
-      localStorage.setItem('access_token', token);
-    } else {
-      localStorage.removeItem('access_token');
-    }
-  }
-
-  getToken(): string | null {
-    return this.token;
   }
 
   private async request<T>(
     endpoint: string,
     options: RequestInit = {}
   ): Promise<ApiResponse<T>> {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      ...(options.headers as Record<string, string>),
-    };
-
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-
     try {
       const response = await fetch(`${this.baseUrl}${endpoint}`, {
         ...options,
-        headers,
+        headers: {
+          ...options.headers,
+        },
       });
 
       if (!response.ok) {
@@ -92,65 +50,19 @@ class ApiService {
     }
   }
 
-  // Authentication
-  async register(email: string, fullName: string, password: string) {
-    const response = await this.request<{ access_token: string; token_type: string }>(
-      '/api/auth/register',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          email,
-          full_name: fullName,
-          password,
-        }),
-      }
-    );
-
-    if (response.data) {
-      this.setToken(response.data.access_token);
-    }
-
-    return response;
+  // Health check
+  async healthCheck() {
+    return this.request<{ status: string }>('/health');
   }
 
-  async login(email: string, password: string) {
-    const response = await this.request<{ access_token: string; token_type: string }>(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      }
-    );
-
-    if (response.data) {
-      this.setToken(response.data.access_token);
-    }
-
-    return response;
-  }
-
-  async getCurrentUser() {
-    return this.request<User>('/api/auth/me');
-  }
-
-  logout() {
-    this.setToken(null);
-  }
-
-  // Documents
+  // Upload document (no auth needed!)
   async uploadDocument(file: File) {
     const formData = new FormData();
     formData.append('file', file);
 
-    const headers: Record<string, string> = {};
-    if (this.token) {
-      headers['Authorization'] = `Bearer ${this.token}`;
-    }
-
     try {
-      const response = await fetch(`${this.baseUrl}/api/documents/upload`, {
+      const response = await fetch(`${this.baseUrl}/api/upload`, {
         method: 'POST',
-        headers,
         body: formData,
       });
 
@@ -166,46 +78,35 @@ class ApiService {
     }
   }
 
-  async getDocuments() {
+  // Search documents (no auth needed!)
+  async searchDocuments(query: string, topK: number = 5) {
+    return this.request<SearchResult[]>('/api/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ query, top_k: topK }),
+    });
+  }
+
+  // Get status
+  async getStatus() {
     return this.request<{
-      documents: Document[];
-      count: number;
-    }>('/api/documents');
+      ready: boolean;
+      message: string;
+      document: Document | null;
+      index_size: number;
+    }>('/api/status');
   }
 
-  async getDocument(documentId: number) {
-    return this.request<Document>(`/api/documents/${documentId}`);
-  }
-
-  async deleteDocument(documentId: number) {
-    return this.request<{ message: string }>(`/api/documents/${documentId}`, {
+  // Clear document
+  async clearDocument() {
+    return this.request<{ message: string }>('/api/document', {
       method: 'DELETE',
-    });
-  }
-
-  // Conversations
-  async createConversation(documentId: number | null, title: string = "New Conversation") {
-    return this.request<Conversation>('/api/conversations', {
-      method: 'POST',
-      body: JSON.stringify({ document_id: documentId, title }),
-    });
-  }
-
-  async getConversations() {
-    return this.request<{
-      conversations: Conversation[];
-      count: number;
-    }>('/api/conversations');
-  }
-
-  async addMessage(conversationId: number, content: string) {
-    return this.request<Message>(`/api/conversations/${conversationId}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content }),
     });
   }
 }
 
 export const api = new ApiService(API_BASE_URL);
 export default api;
-export type { User, Document, Message, Conversation };
+export type { Document, SearchResult };

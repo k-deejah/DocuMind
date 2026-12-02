@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import api from '../services/api';
 
 interface Document {
   id: number;
@@ -14,6 +15,7 @@ export default function App() {
   const [selectedDoc, setSelectedDoc] = useState<Document | null>(null);
   const [question, setQuestion] = useState('');
   const [messages, setMessages] = useState<{ role: 'user' | 'assistant'; content: string }[]>([]);
+  const [searching, setSearching] = useState(false);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -21,8 +23,17 @@ export default function App() {
 
     setUploading(true);
     
-    // Simulate upload (replace with actual API call)
-    setTimeout(() => {
+    try {
+      // Upload to backend
+      const response = await api.uploadDocument(file);
+      
+      if (response.error) {
+        alert(`Upload failed: ${response.error}`);
+        setUploading(false);
+        return;
+      }
+      
+      // Add to documents list
       const newDoc: Document = {
         id: Date.now(),
         name: file.name,
@@ -32,10 +43,19 @@ export default function App() {
       setDocuments([newDoc, ...documents]);
       setSelectedDoc(newDoc);
       setUploading(false);
-    }, 1500);
+      
+      // Success message
+      setMessages([{
+        role: 'assistant',
+        content: `✅ "${file.name}" uploaded successfully! You can now ask questions about it.`
+      }]);
+    } catch (error) {
+      alert('Upload failed. Please try again.');
+      setUploading(false);
+    }
   };
 
-  const handleAskQuestion = () => {
+  const handleAskQuestion = async () => {
     if (!question.trim() || !selectedDoc) return;
 
     // Add user message
@@ -45,17 +65,63 @@ export default function App() {
     ];
     setMessages(newMessages);
     setQuestion('');
+    setSearching(true);
 
-    // Simulate AI response
-    setTimeout(() => {
+    try {
+      // Search using backend
+      const response = await api.searchDocuments(question, 3);
+      
+      if (response.error) {
+        setMessages([
+          ...newMessages,
+          {
+            role: 'assistant' as const,
+            content: `❌ Search failed: ${response.error}`
+          }
+        ]);
+        setSearching(false);
+        return;
+      }
+      
+      if (!response.data || response.data.length === 0) {
+        setMessages([
+          ...newMessages,
+          {
+            role: 'assistant' as const,
+            content: `🤔 I couldn't find relevant information about "${question}" in the document.`
+          }
+        ]);
+        setSearching(false);
+        return;
+      }
+      
+      // Format results
+      const results = response.data;
+      let answer = `I found ${results.length} relevant section(s):\n\n`;
+      
+      results.forEach((result, index) => {
+        answer += `**Result ${index + 1}** (Page ${result.page}, Score: ${result.score.toFixed(2)})\n`;
+        answer += `${result.text}\n\n`;
+      });
+      
       setMessages([
         ...newMessages,
         {
           role: 'assistant' as const,
-          content: `I found relevant information in "${selectedDoc.name}". This is a demo response - connect AI to get real answers!`,
-        },
+          content: answer
+        }
       ]);
-    }, 1000);
+      setSearching(false);
+    } catch (error) {
+      setMessages([
+        ...newMessages,
+        {
+          role: 'assistant' as const,
+          content: '❌ Search failed. Please try again.'
+        }
+      ]);
+      setSearching(false);
+    }
   };
 
   return (
