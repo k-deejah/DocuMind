@@ -4,11 +4,11 @@ export default function Landing() {
   const navigate = useNavigate();
 
   const handleGetStarted = () => {
-    navigate('/signup');
+    navigate('/app');
   };
 
   const handleSignIn = () => {
-    navigate('/signin');
+    navigate('/app');
   };
 
   const handleWatchDemo = () => {
